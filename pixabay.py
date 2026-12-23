@@ -1,51 +1,45 @@
+"""Vertical-first Pixabay stock video search."""
 import os
-import random
-import time
 
 import requests
 
 API = "https://pixabay.com/api/videos/"
+FALLBACKS = ["ancient ruins", "dark clouds", "candle light"]
 
 
-def _search(query, key):
-    r = requests.get(API, timeout=30, params={
-        "key": key, "q": query[:90], "per_page": 20,
-        "safesearch": "true", "min_width": 1280})
+def candidates(query, key, used):
+    r = requests.get(API, timeout=30, params={"key": key, "q": query[:90],
+                                              "per_page": 50, "safesearch": "true"})
     r.raise_for_status()
-    return r.json().get("hits", [])
-
-
-def _best(hit):
-    vids = hit.get("videos", {})
-    v = vids.get("large") or vids.get("medium")
-    return v if v and v.get("url") else None
+    found = []
+    for hit in r.json().get("hits", []):
+        if hit["id"] in used or hit.get("duration", 0) < 4:
+            continue
+        files = [v for v in hit.get("videos", {}).values()
+                 if v.get("url") and 0 < v.get("size", 0) < 40_000_000 and v.get("width", 0) >= 540]
+        if not files:
+            continue
+        best = max(files, key=lambda v: min(v["width"], 1080) * v["height"])
+        found.append((best["height"] > best["width"], hit["id"], best["url"]))
+    found.sort(key=lambda x: not x[0])   # vertical first, relevance order kept
+    return found
 
 
 def fetch_clip(query, path, used):
-    """Pixabay se stock video download karo. Success pe True, warna False (gradient background chalega)."""
     key = os.environ.get("PIXABAY_API_KEY")
     if not key:
-        print("PIXABAY_API_KEY set nahi hai, gradient background use hoga")
         return False
-        if isinstance(query, list): query = "".join(str(x) for x in query)
-    words = query.split()
-    for q in (query, " ".join(words[:2]), words[0] if words else "nature", "nature"):
-        for attempt in (1, 2):
-            try:
-                hits = [h for h in _search(q, key) if h["id"] not in used and _best(h)]
-                random.shuffle(hits)
-                hits.sort(key=lambda h: _best(h)["width"] >= _best(h)["height"])  # vertical pehle
-                if not hits:
-                    break
-                h = hits[0]
-                with requests.get(_best(h)["url"], stream=True, timeout=120) as resp:
-                    resp.raise_for_status()
-                    with open(path, "wb") as out:
-                        for chunk in resp.iter_content(1 << 20):
-                            out.write(chunk)
-                used.add(h["id"])
+    for q in [query] + FALLBACKS:
+        try:
+            for _, vid, url in candidates(q, key, used)[:3]:
+                with requests.get(url, stream=True, timeout=120) as r:
+                    r.raise_for_status()
+                    with open(path, "wb") as f:
+                        for chunk in r.iter_content(1 << 20):
+                            f.write(chunk)
+                used.add(vid)
                 return True
-            except Exception as e:
-                print(f"pixabay '{q}' attempt {attempt} failed:", str(e)[:120])
-                time.sleep(5)
+        except Exception as e:
+            # never print the URL: it contains the API key
+            print(f"  pixabay '{q}' fail: {type(e).__name__}")
     return False
