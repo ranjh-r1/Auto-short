@@ -27,6 +27,7 @@ def fetch_clip(query, path, used):
     if not key:
         print("PIXABAY_API_KEY set nahi hai, gradient background use hoga")
         return False
+        if isinstance(query, list): query = "".join(str(x) for x in query)
     words = query.split()
     for q in (query, " ".join(words[:2]), words[0] if words else "nature", "nature"):
         for attempt in (1, 2):
